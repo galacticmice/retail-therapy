@@ -103,7 +103,7 @@ def main():
                     if launch_script("dataset.py") != 0:
                         input("\033[3mPress Enter to continue...\033[0m")
                 case "2":
-                    launch_options("categorical_ml.py", ["--full"])
+                    launch_options("categorical_ml.py", [])
                 case "3":
                     launch_options("next_category.py", ["--full", "--epochs", "3"])
                 case "4":

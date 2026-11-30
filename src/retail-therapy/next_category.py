@@ -16,7 +16,10 @@ from scipy import sparse
 from threadpoolctl import threadpool_limits
 from tqdm import tqdm
 
-from categorical_ml import EVENTS_PATH, MAPPING_KEY, decode_top3, load_taxonomy
+from categorical_ml import (
+    EVENTS_PATH, MAPPING_KEY, SCORE_FORMAT, classification_identity, decode_top3,
+    load_taxonomy,
+)
 
 DAY_MS = 86_400_000
 TIMESCALES = np.array([1.0, 7.0, 30.0, 180.0])
@@ -97,7 +100,8 @@ def new_model():
         "bias": np.zeros(CATEGORY_COUNT, dtype=np.float32),
         "prior": np.zeros(CATEGORY_COUNT, dtype=np.float64),
         "metadata": {
-            "version": 2,
+            "version": 3,
+            "classification_format": SCORE_FORMAT.decode(),
             "feature_definition": "purchase-decay-v1",
             "purchase_scales": PURCHASE_SCALES.tolist(),
             "time_weight_floor": TIME_WEIGHT_FLOOR,
@@ -178,7 +182,7 @@ def train_batch(
     return loss
 
 
-def save_model(model, path):
+def save_model(model, path, backup=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".partial")
@@ -193,6 +197,21 @@ def save_model(model, path):
         output.flush()
         os.fsync(output.fileno())
 
+    # keep the old model until its replacement is ready
+    if backup and path.exists():
+        report = path.with_suffix(".metrics.json")
+        number = 1
+        while True:
+            model_backup = path.with_name(f"{path.name}.bak{number}")
+            report_backup = report.with_name(f"{report.name}.bak{number}")
+            if not model_backup.exists() and not report_backup.exists():
+                break
+            number += 1
+        path.rename(model_backup)
+        if report.exists():
+            report.rename(report_backup)
+        print(f"Previous model: {model_backup.name}")
+
     # publish only the completed model
     temporary.replace(path)
 
@@ -203,8 +222,7 @@ def load_model(path):
         model["metadata"] = json.loads(str(saved["metadata"]))
     metadata = model["metadata"]
     if (
-        metadata.get("version") != 2
-        or metadata.get("feature_definition") != "purchase-decay-v1"
+        metadata.get("feature_definition") != "purchase-decay-v1"
         or metadata.get("purchase_scales") != PURCHASE_SCALES.tolist()
         or metadata.get("time_weight_floor") != TIME_WEIGHT_FLOOR
         or metadata.get("timescales") != TIMESCALES.tolist()
@@ -223,6 +241,7 @@ def load_model(path):
 def inspect_source(path):
     with pq.ParquetFile(path) as source:
         schema = source.schema_arrow
+        classification_identity(schema)
         if not {"user_id", "timestamp", "top3_predictions"} <= set(schema.names):
             raise ValueError("Expected user_id, timestamp, and top3_predictions")
         if (
@@ -340,12 +359,6 @@ def feature_batches(path, start, stop, lower, upper, batch_size=1024, diagnostic
         for user, timestamp, categories, values, mass, time_weight in zip(
             users, timestamps, ids, weights, masses, batch_weights
         ):
-            if not isinstance(user, str) or not isinstance(
-                timestamp, (int, np.integer)
-            ):
-                raise ValueError(
-                    "Expected string users and integer millisecond timestamps"
-                )
             timestamp = int(timestamp)
             if previous_user is not None and user < previous_user:
                 raise ValueError("Source must be grouped by increasing user_id")
@@ -594,6 +607,7 @@ def train(
     stat = path.stat()
     config = {
         "source": [str(path), stat.st_size, stat.st_mtime_ns],
+        "classifier": classification_identity(pq.read_schema(path)),
         "rows": rows,
         "cutoffs": cutoffs,
         "batch_size": batch_size,
@@ -608,8 +622,6 @@ def train(
             model[key] = model[key].copy()
         workers = model["metadata"]["workers"]
     else:
-        if output.exists():
-            raise FileExistsError("Model exists; use --resume or a new output path")
         model = new_model()
         if str(workers) == "auto":
             workers = choose_workers(path, rows, -np.inf, cutoffs[0], batch_size)
@@ -650,7 +662,7 @@ def train(
         model["metadata"]["validation"] = evaluate(
             model, path, rows, cutoffs[0], cutoffs[1], batch_size, workers
         )
-        save_model(model, output)
+        save_model(model, output, backup=not resume and epoch == 0)
     print("Evaluating test split...")
     report = {
         "training": model["metadata"]["training_diagnostics"],

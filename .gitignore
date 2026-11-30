@@ -15,7 +15,10 @@ venv/
 uv.lock
 
 # project
-data/prep/
+data/prep/*
+## allow jev-teacher and all files within it
+!data/prep/jev-teacher/
+!data/prep/jev-teacher/**
 data/processed/
 data/raw/
 *.csv
@@ -25,3 +28,4 @@ data/raw/
 # test
 tests/
 *.metrics.json
+*.bak*
