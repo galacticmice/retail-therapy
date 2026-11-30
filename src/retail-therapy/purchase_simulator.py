@@ -201,7 +201,7 @@ def main():
         parser.exit(
             1,
             f"Cannot load model {args.model}: {error}\n"
-            "Train with: python src/retail-therapy/next_category.py --full\n",
+            "Train with: python src/retail-therapy/next_category.py\n",
         )
     try:
         server = create_server(model, args.port)
