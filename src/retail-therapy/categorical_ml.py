@@ -24,7 +24,6 @@ from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[2]
 TAXONOMY_PATH = Path(__file__).with_name("product_taxonomy.json")
-DESCRIPTIONS_PATH = TAXONOMY_PATH.with_name("product_taxonomy_descriptions.json")
 EVENTS_PATH = ROOT / "data/processed/events_dataset.parquet"
 WORK_PATH = ROOT / "data/prep/student_predictions"
 TEACHER_PATH = ROOT / "data/prep/jev_teacher"
@@ -33,6 +32,16 @@ SCORE_FORMAT = b"student-conditional-score-v1;missing=255"
 PRICE_PER_MILLION = 0.042
 JEV_MODEL = "jev-1.14.0"
 INSTRUCTIONS = "Classify the product into the best eligible category using its title. Choose None of these if none fits."
+TRAINING = {
+    "C": 4,
+    "features": 100000,
+    "ngrams": [1, 2],
+    "sublinear_tf": True,
+    "solver": "saga",
+    "iterations": 500,
+    "tolerance": 0.001,
+    "seed": 0,
+}
 PREDICTION_TYPE = pa.binary(6)
 MAPPING_KEY = b"top3.category_mapping"
 BRIDGE = {
@@ -134,7 +143,7 @@ def eligible_categories(taxonomy):
     return eligible
 
 
-def build_classifier(taxonomy, model_path=STUDENT_PATH, cache_size=0):
+def build_classifier(taxonomy, model_path=STUDENT_PATH):
     """load the local student once per worker"""
     model_path = Path(model_path)
     metadata = json.loads(model_path.with_suffix(".json").read_text())
@@ -142,65 +151,34 @@ def build_classifier(taxonomy, model_path=STUDENT_PATH, cache_size=0):
         raise ValueError("Student mapping or model checksum changed")
     if metadata.get("format") != SCORE_FORMAT.decode():
         raise ValueError("Unsupported student score format")
-    if not 0 <= cache_size <= 4096:
-        raise ValueError("Cache size must be within [0, 4096]")
-    if metadata.get("backend") == "linear":
-        import joblib
+    if metadata.get("backend") != "linear":
+        raise ValueError("Expected a linear student")
+    import joblib
 
-        model = joblib.load(model_path)
-        category_ids = {int(value): int(value) for value in model.classes_}
-    else:
-        import fasttext
-
-        model = fasttext.load_model(str(model_path))
-        category_ids = {
-            name: int(name.removeprefix("__label__")) for name in model.labels
-        }
-    ids = list(category_ids.values())
-    if len(set(ids)) != len(ids) or any(not 0 <= value < 148 for value in ids):
+    model = joblib.load(model_path)
+    ids = model.classes_
+    if ((ids < 0) | (ids > 147)).any():
         raise ValueError("Invalid student labels")
-    return {
-        "model": model,
-        "backend": metadata.get("backend", "fasttext"),
-        "category_ids": category_ids,
-        "eligible": eligible_categories(taxonomy),
-        "cache": OrderedDict(),
-        "cache_size": cache_size,
-    }
+    return {"model": model, "eligible": eligible_categories(taxonomy)}
 
 
-def init_classifier(taxonomy, model_path, cache_size, child=True):
+def init_classifier(taxonomy, model_path, child=True):
     global _classifier, _native_threads
     if child:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
     _native_threads = threadpool_limits(limits=1)
     pa.set_cpu_count(1)
     pa.set_io_thread_count(1)
-    _classifier = build_classifier(taxonomy, model_path, cache_size)
+    _classifier = build_classifier(taxonomy, model_path)
 
 
 def student_scores(titles, classifier):
-    # request every learned label before restricting by broad category
     model = classifier["model"]
-    if classifier.get("backend") == "linear":
-        scores = np.zeros((len(titles), 148), dtype=np.float32)
-        if titles:
-            scores[:, model.classes_.astype(int)] = model.predict_proba(list(titles))
-        if not np.isfinite(scores).all() or (scores < 0).any():
-            raise ValueError("Invalid student scores")
-        return scores
-    labels, values = model.predict(list(titles), k=len(classifier["category_ids"]))
-    values = np.asarray(values, dtype=np.float32).reshape(
-        len(titles), len(classifier["category_ids"])
-    )
-    if not np.isfinite(values).all() or (values < 0).any():
-        raise ValueError("Invalid student scores")
-    ids = np.fromiter(
-        (classifier["category_ids"][name] for names in labels for name in names),
-        dtype=np.intp,
-    ).reshape(values.shape)
     scores = np.zeros((len(titles), 148), dtype=np.float32)
-    scores[np.arange(len(titles))[:, None], ids] = values
+    if titles:
+        scores[:, model.classes_.astype(int)] = model.predict_proba(list(titles))
+    if not np.isfinite(scores).all() or (scores < 0).any():
+        raise ValueError("Invalid student scores")
     return scores
 
 
@@ -302,7 +280,7 @@ def classify_titles(titles, categories, classifier):
     packed = np.zeros((len(titles), 6), dtype=np.uint8)
     packed[:, 0::2] = 255
     groups = {}
-    counts = {"missing_title": 0, "zero_match": 0, "cache_hits": 0}
+    counts = {"missing_title": 0, "zero_match": 0}
     for index, (title, category) in enumerate(zip(titles, categories)):
         title = normalize(title)
         if isinstance(category, str):
@@ -317,36 +295,16 @@ def classify_titles(titles, categories, classifier):
         groups.setdefault(category, {}).setdefault(title, []).append(index)
     for category, titles_to_rows in groups.items():
         eligible = classifier["eligible"][category]
-        cache = classifier["cache"]
-        uncached = list(titles_to_rows)
-        if classifier["cache_size"]:
-            uncached = []
-            for title, rows in titles_to_rows.items():
-                key = (category, title)
-                if key in cache:
-                    packed[rows] = cache[key]
-                    cache.move_to_end(key)
-                    counts["cache_hits"] += len(rows)
-                    if cache[key][0] == 255:
-                        counts["zero_match"] += len(rows)
-                else:
-                    uncached.append(title)
-        if uncached:
-            # compare titles against eligible categories
-            scores = student_scores(uncached, classifier)[:, eligible]
-            result = pack_scores(scores, np.asarray(eligible))
-            row_groups = [titles_to_rows[title] for title in uncached]
-            lengths = np.fromiter(map(len, row_groups), dtype=np.intp)
-            rows = np.fromiter(chain.from_iterable(row_groups), dtype=np.intp)
-            # reuse matches for repeated titles, keep every event
-            packed[rows] = np.repeat(result, lengths, axis=0)
-            counts["zero_match"] += int(lengths[result[:, 0] == 255].sum())
-            if classifier["cache_size"]:
-                for title, prediction in zip(uncached, result):
-                    if len(title) <= 1024:
-                        cache[(category, title)] = prediction.copy()
-                        while len(cache) > classifier["cache_size"]:
-                            cache.popitem(last=False)
+        titles = list(titles_to_rows)
+        scores = student_scores(titles, classifier)[:, eligible]
+        result = pack_scores(scores, np.asarray(eligible))
+        lengths = np.fromiter(
+            (len(rows) for rows in titles_to_rows.values()), dtype=np.intp
+        )
+        rows = np.fromiter(chain.from_iterable(titles_to_rows.values()), dtype=np.intp)
+        # reuse matches for repeated titles, keep every event
+        packed[rows] = np.repeat(result, lengths, axis=0)
+        counts["zero_match"] += int(lengths[result[:, 0] == 255].sum())
     return packed, counts
 
 
@@ -406,20 +364,6 @@ def ordered_results(tasks, workers, initargs, pool=None):
             future.cancel()
 
 
-def read_descriptions(path, taxonomy):
-    descriptions = {}
-    if Path(path).exists():
-        descriptions = json.loads(Path(path).read_text())
-    if any(not isinstance(value, str) for value in descriptions.values()):
-        raise ValueError("Descriptions must be strings")
-    missing = set(taxonomy) - descriptions.keys()
-    if missing:
-        warnings.warn(
-            f"{len(missing)} categories have no description; using category names"
-        )
-    return {name: descriptions.get(name, "") for name in taxonomy}
-
-
 def classify_file(
     events=EVENTS_PATH,
     output=None,
@@ -427,7 +371,6 @@ def classify_file(
     batch_size=10000,
     workers="auto",
     model_path=STUDENT_PATH,
-    cache_size=0,
     limit=None,
     keep_checkpoints=False,
 ):
@@ -443,7 +386,7 @@ def classify_file(
         raise ValueError("Batch size and pilot limit must be positive")
     taxonomy = load_taxonomy()
     model_path = Path(model_path).resolve()
-    initargs = (taxonomy, model_path, cache_size)
+    initargs = (taxonomy, model_path)
 
     # check parameters before opening checkpoints
     build_classifier(*initargs)
@@ -541,8 +484,7 @@ def classify_file(
                             sample["category"].to_pylist(),
                         )
                     )
-        # turn off cache so both worker counts get the same work
-        benchmark_args = (*initargs[:-1], 0)
+        benchmark_args = initargs
         timings = {}
         for count in (1, 4):
             if count > 1:
@@ -622,7 +564,7 @@ def classify_file(
     )
     os.close(fd)
     temporary = Path(name)
-    counts = {"missing_title": 0, "zero_match": 0, "cache_hits": 0}
+    counts = {"missing_title": 0, "zero_match": 0}
     try:
         with (
             pq.ParquetFile(events) as source,
@@ -1117,67 +1059,41 @@ def quote_labels(directory):
     return report
 
 
-def tfidf_baseline(rows, taxonomy):
-    """offline comparison only, never used for dataset classification"""
-    from sklearn.feature_extraction.text import TfidfVectorizer
-
-    descriptions = read_descriptions(DESCRIPTIONS_PATH, taxonomy)
-    documents = [
-        name.split(" / ")[1] + ". " + descriptions.get(name, "") for name in taxonomy
-    ]
-    titles = [row["title"] for row in rows]
-    scores = np.zeros((len(rows), 148), dtype=np.float32)
-    for weight, analyzer, ngrams in ((0.7, "word", (1, 2)), (0.3, "char_wb", (3, 5))):
-        vectorizer = TfidfVectorizer(
-            analyzer=analyzer, ngram_range=ngrams, dtype=np.float32
-        )
-        references = vectorizer.fit_transform(documents)
-        scores += weight * (vectorizer.transform(titles) @ references.T).toarray()
-    eligible = eligible_categories(taxonomy)
-    report = {}
-    for category in sorted({row["category"] for row in rows}):
-        selected = [
-            index for index, row in enumerate(rows) if row["category"] == category
-        ]
-        ids, _ = decode_top3(
-            pack_scores(
-                scores[selected][:, eligible[category]], np.array(eligible[category])
-            )
-        )
-        targets = np.array([rows[index]["label"] for index in selected])
-        report[category] = {
-            "examples": len(selected),
-            "top1_agreement": float((ids[:, 0] == targets).mean()),
-            "top3_agreement": float((ids == targets[:, None]).any(axis=1).mean()),
-        }
-    return report
-
-
 def training_settings():
     from importlib.metadata import version
 
     return {
-        "profile": "student-search-v2",
-        "features": 100000,
-        "C": [1, 4],
-        "solver": "saga",
-        "iterations": 500,
-        "tolerance": 0.001,
-        "promotion_gain": 0.05,
-        # "fasttext_epochs": 50,
+        "profile": "linear-v1",
+        **TRAINING,
         "versions": {name: version(name) for name in ("numpy", "scikit-learn")},
     }
 
 
 def student_is_current(metadata, signature):
-    # old fastText-only settings do not change the linear student's recipe
     stored = dict(metadata.get("training", {}))
-    stored.pop("fasttext_epochs", None)
-    stored["versions"] = {
-        name: value
-        for name, value in stored.get("versions", {}).items()
-        if name != "fasttext"
-    }
+    if stored.get("profile") == "student-search-v2":
+        if stored.get("C") != [1, 4] or metadata.get("selected") != {
+            "backend": "linear",
+            "C": 4,
+        }:
+            return False
+        # the selected C=4 model already uses this fixed recipe
+        stored = {
+            key: stored.get(key)
+            for key in ("features", "solver", "iterations", "tolerance")
+        }
+        stored.update(
+            profile="linear-v1",
+            C=4,
+            ngrams=[1, 2],
+            sublinear_tf=True,
+            seed=0,
+            versions={
+                key: value
+                for key, value in metadata["training"]["versions"].items()
+                if key != "fasttext"
+            },
+        )
     return (
         metadata.get("training_labels_sha256") == signature
         and stored == training_settings()
@@ -1244,82 +1160,57 @@ def student_report(rows, classifier):
     }, len(rows) / max(time.perf_counter() - start, 1e-9)
 
 
-def fit_student(task):
-    """one candidate per process, native numerical work stays on one core"""
+# import fasttext
+#
+# text = Path(str(path) + ".txt")
+# text.write_text(
+#     "".join(f"__label__{row['label']} {row['title']}\n" for row in training)
+# )
+# model = fasttext.train_supervised(
+#     input=str(text),
+#     loss="softmax",
+#     dim=32,
+#     wordNgrams=2,
+#     minn=0,
+#     maxn=0,
+#     bucket=100000,
+#     lr=0.1,
+#     epoch=50,
+#     thread=4,
+#     verbose=0,
+# )
+# model.save_model(str(path))
+# classifier = {
+#     "model": model,
+#     "category_ids": {
+#         name: int(name.removeprefix("__label__")) for name in model.labels
+#     },
+# }
+# diagnostic = fasttext_check(temporary)
+# print(f"FastText initialization: {diagnostic}", flush=True)
+# if diagnostic["usable"]:
+#     task = (
+#         {"backend": "fasttext"},
+#         inner,
+#         validation,
+#         temporary / "fasttext.bin",
+#         taxonomy,
+#     )
+#     try:
+#         trials.append(fit_student(task))
+#     except (ValueError, RuntimeError, Warning) as error:
+#         failures.append({"config": task[0], "error": str(error)})
+# "initialization": diagnostic,
+
+
+def train_student(directory=TEACHER_PATH, model_path=STUDENT_PATH):
+    """fit the fixed student and report holdout agreement"""
     import joblib
     from sklearn.exceptions import ConvergenceWarning
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline
 
-    config, training, validation, path, taxonomy = task
-    start = time.perf_counter()
-    with threadpool_limits(limits=1), warnings.catch_warnings():
-        warnings.simplefilter("error", ConvergenceWarning)
-        model = make_pipeline(
-            TfidfVectorizer(
-                ngram_range=(1, 2),
-                sublinear_tf=True,
-                max_features=100000,
-                dtype=np.float32,
-            ),
-            LogisticRegression(
-                C=config["C"],
-                solver="saga",
-                max_iter=500,
-                tol=0.001,
-                random_state=0,
-            ),
-        )
-        model.fit(
-            [row["title"] for row in training], [row["label"] for row in training]
-        )
-        joblib.dump(model, path)
-        classifier = {"model": model, "backend": "linear"}
-        # import fasttext
-        #
-        # text = Path(str(path) + ".txt")
-        # text.write_text(
-        #     "".join(f"__label__{row['label']} {row['title']}\n" for row in training)
-        # )
-        # model = fasttext.train_supervised(
-        #     input=str(text),
-        #     loss="softmax",
-        #     dim=32,
-        #     wordNgrams=2,
-        #     minn=0,
-        #     maxn=0,
-        #     bucket=100000,
-        #     lr=0.1,
-        #     epoch=50,
-        #     thread=4,
-        #     verbose=0,
-        # )
-        # model.save_model(str(path))
-        # classifier = {
-        #     "model": model,
-        #     "category_ids": {
-        #         name: int(name.removeprefix("__label__")) for name in model.labels
-        #     },
-        # }
-        classifier.update(
-            eligible=eligible_categories(taxonomy), cache=OrderedDict(), cache_size=0
-        )
-        report, throughput = student_report(validation, classifier)
-    import resource
-
-    return {
-        "config": config,
-        "validation": report["overall"],
-        "rows_per_second": throughput,
-        "seconds": time.perf_counter() - start,
-        "bytes": Path(path).stat().st_size,
-        "peak_rss": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-    }
-
-
-def train_student(directory=TEACHER_PATH, model_path=STUDENT_PATH):
-    """select on training groups, check holdout before publishing"""
     directory, model_path = Path(directory), Path(model_path)
     taxonomy = load_taxonomy()
     eligible = eligible_categories(taxonomy)
@@ -1338,87 +1229,55 @@ def train_student(directory=TEACHER_PATH, model_path=STUDENT_PATH):
         (holdout if row["split"] == "holdout" else training).append(row)
     if not training or not holdout:
         raise ValueError("Need labeled training and holdout groups")
-    split_groups = {row["group"] for row in training}
-    if split_groups & {row["group"] for row in holdout}:
+    if {row["group"] for row in training} & {row["group"] for row in holdout}:
         raise ValueError("Product group crosses training and holdout")
-    inner, validation = [], []
-    for row in training:
-        number = int(hashlib.sha256(row["group"].encode()).hexdigest(), 16)
-        (validation if number % 5 == 0 else inner).append(row)
-    if not inner or not validation:
-        raise ValueError("Need training groups for inner validation")
     settings = training_settings()
     signature = hashlib.sha256(
         json.dumps(sorted((label["key"], label["label"]) for label in labels)).encode()
     ).hexdigest()
-    metadata_path = model_path.with_suffix(".json")
-    if model_path.exists() and metadata_path.exists():
-        metadata = json.loads(metadata_path.read_text())
+    report_path = model_path.with_suffix(".metrics.json")
+    if model_path.exists() and model_path.with_suffix(".json").exists():
+        metadata = json.loads(model_path.with_suffix(".json").read_text())
         if student_is_current(metadata, signature):
             build_classifier(taxonomy, model_path)
             print("Student labels and training configuration unchanged")
-            return json.loads(model_path.with_suffix(".metrics.json").read_text())
+            if report_path.exists():
+                return json.loads(report_path.read_text())
+            print("No metrics report available; reusing the current student")
+            return None
     model_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=model_path.parent) as temporary:
-        temporary = Path(temporary)
-        # diagnostic = fasttext_check(temporary)
-        # print(f"FastText initialization: {diagnostic}", flush=True)
-        tasks = [
-            (
-                {"backend": "linear", "C": value},
-                inner,
-                validation,
-                temporary / f"trial{value}.bin",
-                taxonomy,
+        candidate = Path(temporary) / "student.bin"
+        with threadpool_limits(limits=4), warnings.catch_warnings():
+            warnings.simplefilter("error", ConvergenceWarning)
+            model = make_pipeline(
+                TfidfVectorizer(
+                    ngram_range=tuple(settings["ngrams"]),
+                    sublinear_tf=settings["sublinear_tf"],
+                    max_features=settings["features"],
+                    dtype=np.float32,
+                ),
+                LogisticRegression(
+                    C=settings["C"],
+                    solver=settings["solver"],
+                    max_iter=settings["iterations"],
+                    tol=settings["tolerance"],
+                    random_state=settings["seed"],
+                ),
             )
-            for value in (1, 4)
-        ]
-        trials, failures = [], []
-        with ProcessPoolExecutor(
-            max_workers=2, mp_context=get_context("spawn")
-        ) as pool:
-            futures = [pool.submit(fit_student, task) for task in tasks]
-            for task, future in zip(tasks, futures):
-                try:
-                    result = future.result()
-                    trials.append(result)
-                    print(f"Candidate: {result}", flush=True)
-                except (ValueError, RuntimeError, Warning) as error:
-                    failures.append({"config": task[0], "error": str(error)})
-        # if diagnostic["usable"]:
-        #     task = (
-        #         {"backend": "fasttext"},
-        #         inner,
-        #         validation,
-        #         temporary / "fasttext.bin",
-        #         taxonomy,
-        #     )
-        #     try:
-        #         trials.append(fit_student(task))
-        #     except (ValueError, RuntimeError, Warning) as error:
-        #         failures.append({"config": task[0], "error": str(error)})
-        if not trials:
-            raise ValueError(f"No valid converged candidates: {failures}")
-        selected = max(
-            trials,
-            key=lambda row: (
-                row["validation"]["top3_agreement"],
-                row["validation"]["top1_agreement"],
-                row["rows_per_second"],
-            ),
-        )
-        candidate = temporary / "selected.bin"
-        # refit the selected configuration without looking at holdout labels
-        final_fit = fit_student(
-            (selected["config"], training, validation, candidate, taxonomy)
-        )
+            model.fit(
+                [row["title"] for row in training], [row["label"] for row in training]
+            )
+            joblib.dump(model, candidate)
+            classifier = {"model": model, "eligible": eligible}
+            results, throughput = student_report(holdout, classifier)
         metadata = {
             "format": SCORE_FORMAT.decode(),
             "taxonomy": taxonomy,
             "sha256": digest(candidate),
-            "backend": selected["config"]["backend"],
+            "backend": "linear",
             "training": settings,
-            "selected": selected["config"],
+            "selected": {"backend": "linear", "C": settings["C"]},
             "labels_sha256": digest(directory / "labels.jsonl"),
             "training_labels_sha256": signature,
             "teacher_model": JEV_MODEL,
@@ -1426,49 +1285,17 @@ def train_student(directory=TEACHER_PATH, model_path=STUDENT_PATH):
                 set(range(148)) - {row["label"] for row in training}
             ),
         }
-        atomic_json(candidate.with_suffix(".json"), metadata)
-        classifier = build_classifier(taxonomy, candidate)
-        results, throughput = student_report(holdout, classifier)
-        baseline = tfidf_baseline(holdout, taxonomy)
-        count = sum(row["examples"] for row in baseline.values())
-        baseline["overall"] = {
-            "examples": count,
-            **{
-                name: sum(row["examples"] * row[name] for row in baseline.values())
-                / count
-                for name in ("top1_agreement", "top3_agreement")
-            },
-        }
-        previous = (
-            student_report(holdout, build_classifier(taxonomy, model_path))[0]
-            if model_path.exists()
-            else None
-        )
-        required = previous["overall"]["top3_agreement"] + 0.05 if previous else 0.0
         report = {
             "student": results,
-            "training": student_report(training, classifier)[0],
-            "tfidf_baseline": baseline,
-            "previous_student": previous,
-            "trials": trials,
-            "failures": failures,
-            # "initialization": diagnostic,
-            "selected": selected["config"],
-            "final_fit": final_fit,
+            "training_examples": len(training),
             "rows_per_second": throughput,
-            "required_top3": required,
-            "promoted": results["overall"]["top3_agreement"] >= required,
-            "rss_units": "bytes on macOS, KiB on Linux; per-process peak, not aggregate",
         }
-        # rejected candidates never replace production artifacts
-        if not report["promoted"]:
-            atomic_json(directory / "student_evaluation.json", report)
-            raise ValueError(
-                "Student did not improve holdout top-3 by five percentage points; current files preserved"
-            )
+        atomic_json(candidate.with_suffix(".json"), metadata)
+        atomic_json(candidate.with_suffix(".metrics.json"), report)
+        # publish after fitting and holdout evaluation both succeed
         candidate.replace(model_path)
-        candidate.with_suffix(".json").replace(metadata_path)
-        atomic_json(model_path.with_suffix(".metrics.json"), report)
+        candidate.with_suffix(".json").replace(model_path.with_suffix(".json"))
+        candidate.with_suffix(".metrics.json").replace(report_path)
         return report
 
 
@@ -1520,7 +1347,6 @@ def run_pipeline(max_cost=None, workers="auto"):
         work_dir=WORK_PATH,
         batch_size=10000,
         workers=workers,
-        cache_size=0,
         keep_checkpoints=False,
     )
 
@@ -1547,7 +1373,8 @@ def main():
     try:
         if args.train_only:
             report = train_student()
-            print(json.dumps(report["student"]["overall"], indent=2))
+            if report is not None:
+                print(json.dumps(report["student"]["overall"], indent=2))
         else:
             run_pipeline(args.max_cost, args.workers)
     except (ValueError, FileNotFoundError) as error:

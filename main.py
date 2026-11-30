@@ -105,7 +105,7 @@ def main():
                 case "2":
                     launch_options("categorical_ml.py", [])
                 case "3":
-                    launch_options("next_category.py", ["--full", "--epochs", "3"])
+                    launch_options("next_category.py", [])
                 case "4":
                     launch_options("purchase_simulator.py", [])
                 case "x":
