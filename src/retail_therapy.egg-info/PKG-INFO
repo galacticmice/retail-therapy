@@ -1,0 +1,11 @@
+Metadata-Version: 2.4
+Name: retail-therapy
+Version: 0.1.0
+Requires-Python: >=3.13
+Requires-Dist: datasets>=5.1.0
+Requires-Dist: matplotlib>=3.11.2
+Requires-Dist: pandas>=3.0.6
+Requires-Dist: polars>=2.1.0
+Requires-Dist: pyarrow>=26.0.0
+Requires-Dist: requests>=2.34.2
+Requires-Dist: seaborn>=0.13.2

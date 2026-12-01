@@ -1,0 +1,17 @@
+print("Computing user activity concentration curve...")
+user_counts = df['user_id'].value_counts().values.copy()
+user_counts.sort()
+cum_interactions = np.cumsum(user_counts) / np.sum(user_counts)
+cum_users = np.arange(1, len(user_counts) + 1) / len(user_counts)
+
+plt.figure(figsize=(7, 7))
+plt.plot(cum_users * 100, cum_interactions * 100, color='darkorange', linewidth=2.5, label='Actual Distribution')
+plt.plot([0, 100], [0, 100], color='gray', linestyle='--', label='Line of Equality')
+plt.title('User Activity Concentration (Lorenz Curve)', fontsize=14, fontweight='bold')
+plt.xlabel('Cumulative Percentage of Users (%)', fontsize=12)
+plt.ylabel('Cumulative Percentage of Interactions (%)', fontsize=12)
+plt.legend(loc='upper left')
+plt.savefig('build/user_concentration_lorenz.png', dpi=300, bbox_inches='tight')
+plt.close()
+print("Saved: build/user_concentration_lorenz.png")
+

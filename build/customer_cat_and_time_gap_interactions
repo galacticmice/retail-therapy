@@ -1,0 +1,27 @@
+df_sorted = df.sort_values(by=['user_id', 'timestamp'])
+df_sorted['next_category'] = df_sorted.groupby('user_id')['category'].shift(-1)
+df_sorted['is_repeat'] = df_sorted['category'] == df_sorted['next_category']
+
+transition_behavior = df_sorted.dropna(subset=['next_category'])
+repeat_counts = transition_behavior['is_repeat'].value_counts(normalize=True) * 100
+
+plt.figure(figsize=(6, 5))
+sns.barplot(x=['Same Category (Repeat)', 'Different Category (Switch)'], y=repeat_counts.values, hue=['Same', 'Different'], palette='Set2', legend=False)
+plt.title('Customer Category Transition Behavior', fontsize=14, fontweight='bold')
+plt.ylabel('Percentage (%)', fontsize=12)
+plt.ylim(0, 100)
+plt.savefig('build/repeat_vs_switch.png', dpi=300, bbox_inches='tight')
+plt.close()
+print("Saved: build/repeat_vs_switch.png")
+
+df_sorted['time_diff_days'] = df_sorted.groupby('user_id')['timestamp'].diff() / (1000 * 60 * 60 * 24)
+time_filtered = df_sorted['time_diff_days'].dropna().clip(upper=30) # Clip at 30 days for clean visualization
+
+plt.figure(figsize=(9, 5))
+sns.histplot(time_filtered, bins=30, kde=True, color='purple')
+plt.title('Time Gap Between Consecutive User Interactions (Capped at 30 Days)', fontsize=14, fontweight='bold')
+plt.xlabel('Days Between Interactions', fontsize=12)
+plt.ylabel('Interaction Pairs Count', fontsize=12)
+plt.savefig('build/time_gap_distribution.png', dpi=300, bbox_inches='tight')
+plt.close()
+print("Saved: build/time_gap_distribution.png")
