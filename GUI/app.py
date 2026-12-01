@@ -23,6 +23,11 @@ GRAPH_FILES = [
     ),
 ]
 
+# Fixed interface settings
+TOP_K = 5
+TREE_LEVELS = 1
+
+
  #Amazon-theme colors and layout
 def set_page_style():
    
@@ -362,23 +367,7 @@ def main():
         unsafe_allow_html=True,
     )
 
-    # Sidebar controls
-    with st.sidebar:
-        st.header("Settings")
-
-        top_k = st.slider(
-            "Recommendations per level",
-            min_value=1,
-            max_value=5,
-            value=5,
-        )
-
-        levels = st.slider(
-            "Tree levels",
-            min_value=1,
-            max_value=3,
-            value=2,
-        )
+   
 
     # Select a category from the model taxonomy.
     default_category = "Electronics / Computers"
@@ -408,15 +397,15 @@ def main():
         display_overall_view(
             recommender,
             selected_category,
-            top_k,
+            TOP_K,
         )
 
     with tree_tab:
         display_probability_tree(
             recommender,
             selected_category,
-            levels,
-            top_k,
+            TREE_LEVELS,
+            TOP_K,
         )
 
     with model_tab:
