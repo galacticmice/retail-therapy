@@ -1,3 +1,9 @@
-streamlit>=1.50
+streamlit
 pandas
+numpy
 plotly
+scipy
+pyarrow
+threadpoolctl
+tqdm
+scikit-learn

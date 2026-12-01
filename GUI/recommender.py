@@ -1,313 +1,192 @@
+import json
+import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from time import perf_counter
 
-#trace function to investigate where does loading data slow down
-def trace(message, start_time=None):
-    if start_time is None:
-        print(f"[START] {message}", flush=True)
-        return perf_counter()
+#Project folders and files
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SOURCE_FOLDER = PROJECT_ROOT / "src" / "retail-therapy"
 
-    elapsed = perf_counter() - start_time
-    print(
-        f"[DONE] {message}: {elapsed:.2f} seconds",
-        flush=True,
-    )
-
-
-DATA_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "data"
-    / "events_dataset.parquet"
+MODEL_FILE = (
+    PROJECT_ROOT/ "data"/ "models"/ "next_category_sequence.npz"
 )
 
-
-def load_interactions(path=DATA_PATH):
-    start = trace("Reading Parquet file")
-
-    events = pd.read_parquet(
-        path,
-        columns=[
-            "user_id",
-            "parent_asin",
-            "category",
-            "timestamp",
-        ],
-    )
-
-    trace("Reading Parquet file", start)
-
-    start = trace("Cleaning and sorting events")
-
-    events = events.rename(
-        columns={"parent_asin": "asin"}
-    )
-
-    events["timestamp"] = pd.to_datetime(
-        events["timestamp"],
-        unit="ms",
-        errors="coerce",
-    )
-
-    events = events.dropna(
-        subset=[
-            "user_id",
-            "asin",
-            "category",
-            "timestamp",
-        ]
-    )
-
-    events = events.sort_values(
-        ["user_id", "timestamp"]
-    )
-
-    trace("Cleaning and sorting events", start)
-
-    return events.reset_index(drop=True)
+TAXONOMY_FILE = SOURCE_FOLDER / "product_taxonomy.json"
 
 
-def load_products(path=DATA_PATH):
-    interactions = load_interactions(path)
+#import the classifier files
+source_path = str(SOURCE_FOLDER)
 
-    return (
-        interactions[
-            ["asin", "category"]
-        ]
-        .drop_duplicates()
-        .reset_index(drop=True)
-    )
+if source_path not in sys.path:
+    sys.path.insert(0, source_path)
+
+from next_category import load_model, predict_next
+
+
+def load_taxonomy():
+    """Load the category-to-ID mapping used by the model."""
+    with TAXONOMY_FILE.open(encoding="utf-8") as file:
+        return json.load(file)
 
 
 class Recommender:
 
-    def __init__(
+    def __init__(self):
+        
+        # Load the category names and their numeric IDs.
+        self.taxonomy = load_taxonomy()
+
+        self.id_to_category ={
+            category_id: category
+            for category, category_id in self.taxonomy.items()
+        }
+
+        # Load the trained model once when the app starts.
+        self.model = load_model(MODEL_FILE)
+
+        # These categories are used by the GUI dropdown.
+        self.categories = list(self.taxonomy.keys())
+
+    def predict_category(self, category):
+        """Return model probabilities for the next category."""
+
+        if category not in self.taxonomy:
+            raise ValueError(
+                f"Category not found in taxonomy: {category}"
+            )
+
+        category_id = self.taxonomy[category]
+
+        # The model expects three category slots for each event.
+        # 255 represents an empty slot.
+        category_ids = np.array(
+            [[category_id, 255,255]],
+            dtype=np.uint8
+        )
+
+        category_weights = np.array(
+            [[1.0, 0.0, 0.0]],
+            dtype=np.float32
+        )
+
+        return predict_next(
+            self.model,
+            category_ids,
+            category_weights
+        )
+
+    def get_recommendations(
         self,
-        products,
-        interactions,
-        window=2,
+        category,
+        top_k=5,
+        exclude=None
     ):
-        self.window = window
-        self.events = interactions
-        self.categories = sorted(
-            self.events["category"].unique()
-        )
-        self.transitions = self._build_transitions()
+        """Return the highest-probability next categories."""
 
-    def _build_transitions(self):
-        start = trace("Building category transitions")
+        probabilities = self.predict_category(category)
 
-        transition_tables = []
+        excluded_categories = set(exclude or [])
+        excluded_categories.add(category)
 
-        for step in range(1, self.window + 1):
-            table = self.events[
-                ["user_id", "category"]
-            ].copy()
+        recommendation_rows =[]
 
-            table["target"] = (
-                self.events
-                .groupby("user_id")["category"]
-                .shift(-step)
+        for category_id, probability in enumerate(probabilities):
+            predicted_category = self.id_to_category[category_id]
+
+            if predicted_category in excluded_categories:
+                continue
+
+            recommendation_rows.append({
+                "category": predicted_category,
+                "probability": float(probability)
+            })
+
+        recommendations = pd.DataFrame(recommendation_rows)
+
+        if recommendations.empty:
+            return recommendations
+
+        recommendations = recommendations.sort_values(
+            by="probability",
+            ascending=False
+        ).head(top_k)
+
+        recommendations = recommendations.reset_index(drop=True)
+
+        # Normalize the displayed results so their probabilities
+        # add up to 100 percent.
+        probability_total = recommendations["probability"].sum()
+
+        if probability_total > 0:
+            recommendations["probability"] = (
+                recommendations["probability"]
+                / probability_total
             )
 
-            table = table.dropna(
-                subset=["target"]
-            )
+        return recommendations
 
-            table = table[
-                table["category"]
-                != table["target"]
-            ]
+    def build_tree(self, category, levels=2, top_k=5):
+        """Build the data used to draw the recommendation tree."""
 
-            table = table.rename(
-                columns={"category": "source"}
-            )
+        root_node = {
+            "id": "root",
+            "label": category,
+            "depth": 0,
+            "parent": None,
+            "probability": 1.0,
+            "path_probability": 1.0
+        }
 
-            transition_tables.append(
-                table[
-                    [
-                        "user_id",
-                        "source",
-                        "target",
-                    ]
-                ]
-            )
-
-        transitions = pd.concat(
-            transition_tables,
-            ignore_index= True,
-        )
-
-        transitions = transitions.drop_duplicates(
-            [
-                "user_id",
-                "source",
-                "target",
-            ]
-        )
-
-        trace("Building category transitions", start)
-
-        return transitions
-
-    @staticmethod
-    def _as_list(sources):
-        if isinstance(sources, str):
-            return [sources]
-
-        return list(sources)
-
-    def source_user_count(self, sources):
-        sources = self._as_list(sources)
-
-        return self.events[
-            self.events["category"].isin(sources)
-        ]["user_id"].nunique()
-
-    def rank_next(
-        self,
-        sources,
-        min_users=1,
-        min_relevance=0.0,
-        exclude=None,
-        **kwargs,
-    ):
-        sources = self._as_list(sources)
-        excluded = set(sources)
-
-        if exclude:
-            excluded.update(exclude)
-
-        transitions = self.transitions[
-            self.transitions["source"].isin(sources)
-        ]
-
-        transitions = transitions[
-            ~transitions["target"].isin(excluded)
-        ]
-
-        if transitions.empty:
-            return pd.DataFrame()
-
-        ranked = (
-            transitions
-            .groupby("target")["user_id"]
-            .nunique()
-            .reset_index(name="users")
-        )
-
-        ranked = ranked[
-            ranked["users"] >= min_users
-        ]
-
-        if ranked.empty:
-            return pd.DataFrame()
-
-        total_users = self.source_user_count(
-            sources
-        )
-
-        ranked["user_share"] = (
-            ranked["users"] / total_users
-        )
-
-        ranked["relevance"] = (
-            ranked["user_share"]
-            / ranked["user_share"].sum()
-        )
-
-        ranked = ranked[
-            ranked["relevance"] >= min_relevance
-        ]
-
-        return (
-            ranked
-            .sort_values(
-                "relevance",
-                ascending=False,
-            )
-            .reset_index(drop=True)
-            .rename(
-                columns={"target": "category"}
-            )
-        )
-
-    def build_tree(
-        self,
-        sources,
-        levels,
-        top_k,
-        **rank_kwargs,
-    ):
-        sources = self._as_list(sources)
-
-        nodes = [
-            {
-                "id": "root",
-                "label": " + ".join(sources),
-                "sources": sources,
-                "depth": 0,
-                "parent": None,
-                "relevance": 1.0,
-                "path_relevance": 1.0,
-                "users": None,
-            }
-        ]
-
+        nodes = [root_node]
         edges = []
 
-        def expand(parent, visited):
-            if parent["depth"] >= levels:
+        def expand_node(parent_node, previous_categories):
+            if parent_node["depth"] >= levels:
                 return
 
-            recommendations = self.rank_next(
-                parent["sources"],
-                exclude=visited,
-                **rank_kwargs,
-            ).head(top_k)
+            recommendations = self.get_recommendations(
+                category=parent_node["label"],
+                top_k=top_k,
+                exclude=previous_categories
+            )
 
-            for row in recommendations.itertuples():
-                node = {
-                    "id": f"{parent['id']}>{row.category}",
-                    "label": row.category,
-                    "sources": [row.category],
-                    "depth": parent["depth"] + 1,
-                    "parent": parent["id"],
-                    "relevance": float(row.relevance),
-                    "path_relevance": (
-                        parent["path_relevance"]
-                        * float(row.relevance)
+            for recommendation in recommendations.itertuples():
+                child_node = {
+                    "id": (
+                        f"{parent_node['id']}"
+                        f">{recommendation.category}"
                     ),
-                    "users": int(row.users),
+                    "label": recommendation.category,
+                    "depth": parent_node["depth"] + 1,
+                    "parent": parent_node["id"],
+                    "probability": float(
+                        recommendation.probability
+                    ),
+                    "path_probability": (
+                        parent_node["path_probability"]
+                        * float(recommendation.probability)
+                    )
                 }
 
-                nodes.append(node)
+                nodes.append(child_node)
 
-                edges.append(
-                    {
-                        "source": parent["id"],
-                        "target": node["id"],
-                    }
+                edges.append({
+                    "source": parent_node["id"],
+                    "target": child_node["id"]
+                })
+
+                expand_node(
+                    child_node,
+                    previous_categories
+                    | {recommendation.category}
                 )
 
-                expand(
-                    node,
-                    visited | {row.category},
-                )
-
-        expand(nodes[0], set(sources))
+        expand_node(
+            root_node,
+            {category}
+        )
 
         return nodes, edges
-
-    def explain(self, sources, row):
-        sources = self._as_list(sources)
-        total_users = self.source_user_count(sources)
-
-        return (
-            f"{row.users} of {total_users} users who "
-            f"interacted with {' + '.join(sources)} "
-            f"later interacted with {row.category} "
-            f"within the next {self.window} interactions."
-        )

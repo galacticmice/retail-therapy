@@ -16,7 +16,15 @@ from scipy import sparse
 from threadpoolctl import threadpool_limits
 from tqdm import tqdm
 
-from categorical_ml import EVENTS_PATH, MAPPING_KEY, decode_top3, load_taxonomy
+from categorical_ml import (
+    EVENTS_PATH,
+    MAPPING_KEY,
+    SCORE_FORMAT,
+    classification_identity,
+    decode_top3,
+    load_taxonomy,
+    atomic_json,
+)
 
 DAY_MS = 86_400_000
 TIMESCALES = np.array([1.0, 7.0, 30.0, 180.0])
@@ -24,8 +32,10 @@ PURCHASE_SCALES = np.array([1.0, 3.0, 10.0, 30.0])
 PURCHASE_DECAY = np.exp(-1 / PURCHASE_SCALES).astype(np.float32)
 TIME_WEIGHT_FLOOR = 0.1
 CATEGORY_COUNT = 148
-FEATURE_COUNT = 740
-MODEL_PATH = Path(__file__).resolve().parents[2] / "data/models/next_category_sequence.npz"
+FEATURE_COUNT = (len(PURCHASE_SCALES) + 1) * CATEGORY_COUNT
+MODEL_PATH = (
+    Path(__file__).resolve().parents[2] / "data/models/next_category_sequence.npz"
+)
 
 
 def validate_history(category_ids, category_weights):
@@ -57,7 +67,7 @@ def validate_history(category_ids, category_weights):
 def new_state():
     """start empty purchase histories for each sequence length"""
     return {
-        "history": np.zeros((4, CATEGORY_COUNT), dtype=np.float32),
+        "history": np.zeros((len(PURCHASE_SCALES), CATEGORY_COUNT), dtype=np.float32),
         "totals": np.zeros(CATEGORY_COUNT, dtype=np.float32),
     }
 
@@ -97,7 +107,8 @@ def new_model():
         "bias": np.zeros(CATEGORY_COUNT, dtype=np.float32),
         "prior": np.zeros(CATEGORY_COUNT, dtype=np.float64),
         "metadata": {
-            "version": 2,
+            "version": 3,
+            "classification_format": SCORE_FORMAT.decode(),
             "feature_definition": "purchase-decay-v1",
             "purchase_scales": PURCHASE_SCALES.tolist(),
             "time_weight_floor": TIME_WEIGHT_FLOOR,
@@ -178,7 +189,7 @@ def train_batch(
     return loss
 
 
-def save_model(model, path):
+def save_model(model, path, backup=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".partial")
@@ -193,6 +204,21 @@ def save_model(model, path):
         output.flush()
         os.fsync(output.fileno())
 
+    # keep the old model until its replacement is ready
+    if backup and path.exists():
+        report = path.with_suffix(".metrics.json")
+        number = 1
+        while True:
+            model_backup = path.with_name(f"{path.name}.bak{number}")
+            report_backup = report.with_name(f"{report.name}.bak{number}")
+            if not model_backup.exists() and not report_backup.exists():
+                break
+            number += 1
+        path.rename(model_backup)
+        if report.exists():
+            report.rename(report_backup)
+        print(f"Previous model: {model_backup.name}")
+
     # publish only the completed model
     temporary.replace(path)
 
@@ -203,16 +229,21 @@ def load_model(path):
         model["metadata"] = json.loads(str(saved["metadata"]))
     metadata = model["metadata"]
     if (
-        metadata.get("version") != 2
-        or metadata.get("feature_definition") != "purchase-decay-v1"
+        metadata.get("feature_definition") != "purchase-decay-v1"
         or metadata.get("purchase_scales") != PURCHASE_SCALES.tolist()
         or metadata.get("time_weight_floor") != TIME_WEIGHT_FLOOR
         or metadata.get("timescales") != TIMESCALES.tolist()
         or metadata.get("timestamp_unit") != "unix_ms"
         or list(metadata.get("taxonomy", {}).items()) != list(load_taxonomy().items())
     ):
-        raise ValueError("Model mapping or feature definition is incompatible; retrain with next_category.py --full")
-    for name, shape in (("weights", (740, 148)), ("bias", (148,)), ("prior", (148,))):
+        raise ValueError(
+            "Model mapping or feature definition is incompatible; retrain with next_category.py"
+        )
+    for name, shape in (
+        ("weights", (FEATURE_COUNT, CATEGORY_COUNT)),
+        ("bias", (CATEGORY_COUNT,)),
+        ("prior", (CATEGORY_COUNT,)),
+    ):
         if model[name].shape != shape or not np.isfinite(model[name]).all():
             raise ValueError("Malformed model parameters")
         # prediction callers share parameters without changing them
@@ -223,6 +254,7 @@ def load_model(path):
 def inspect_source(path):
     with pq.ParquetFile(path) as source:
         schema = source.schema_arrow
+        classification_identity(schema)
         if not {"user_id", "timestamp", "top3_predictions"} <= set(schema.names):
             raise ValueError("Expected user_id, timestamp, and top3_predictions")
         if (
@@ -333,41 +365,36 @@ def feature_batches(path, start, stop, lower, upper, batch_size=1024, diagnostic
 
         # vectorize timing weights, first events never become targets
         gaps = np.zeros(len(batch), dtype=np.float64)
-        gaps[1:] = timestamps[1:].astype(np.float64) - timestamps[:-1].astype(np.float64)
+        gaps[1:] = timestamps[1:].astype(np.float64) - timestamps[:-1].astype(
+            np.float64
+        )
         if previous_time is not None:
             gaps[0] = int(timestamps[0]) - previous_time
         batch_weights = training_weights(np.maximum(gaps, 0) / DAY_MS)
         for user, timestamp, categories, values, mass, time_weight in zip(
             users, timestamps, ids, weights, masses, batch_weights
         ):
-            if not isinstance(user, str) or not isinstance(
-                timestamp, (int, np.integer)
-            ):
-                raise ValueError(
-                    "Expected string users and integer millisecond timestamps"
-                )
             timestamp = int(timestamp)
             if previous_user is not None and user < previous_user:
                 raise ValueError("Source must be grouped by increasing user_id")
             same_user = user == previous_user
             if same_user and timestamp < previous_time:
                 raise ValueError("Source histories must be chronological")
-            if lower <= timestamp < upper:
-                if not same_user:
-                    key = "first_events"
-                elif mass > 0:
-                    key = "examples"
-                else:
-                    key = "zero_mass_targets"
-                diagnostics[key] += 1
+            in_split = lower <= timestamp < upper
             if not same_user:
                 state = new_state()
-            elif lower <= timestamp < upper and mass > 0:
-                # features use past categories, timing only weights the target
-                features.append(history_features(state))
-                labels.append(categories)
-                targets.append(values)
-                time_weights.append(time_weight)
+                if in_split:
+                    diagnostics["first_events"] += 1
+            elif in_split:
+                if mass > 0:
+                    diagnostics["examples"] += 1
+                    # features use past categories, timing only weights the target
+                    features.append(history_features(state))
+                    labels.append(categories)
+                    targets.append(values)
+                    time_weights.append(time_weight)
+                else:
+                    diagnostics["zero_mass_targets"] += 1
             update_state(state, categories, values)
             previous_user, previous_time = user, timestamp
             if len(features) == batch_size:
@@ -508,46 +535,34 @@ def metric_totals(logs, ids, weights):
 
 
 def evaluate(model, path, rows, lower, upper, batch_size=1024, workers=0):
-    totals, baseline, diagnostics = {}, {}, {}
-    prior = (model["prior"] + 1e-6) / (model["prior"].sum() + 148e-6)
+    totals, diagnostics = {}, {}
     with prepared_batches(
         path, rows, lower, upper, batch_size, workers, diagnostics
     ) as batches:
-        for features, ids, weights, time_weights in batches:
+        for features, ids, weights, _ in batches:
             # evaluate every next purchase without timing weights
-            logs = log_probabilities(model, features)
-            for output, values in (
-                (totals, metric_totals(logs, ids, weights)),
-                (
-                    baseline,
-                    metric_totals(
-                        np.broadcast_to(np.log(prior), logs.shape), ids, weights
-                    ),
-                ),
-            ):
-                for key, value in values.items():
-                    output[key] = output.get(key, 0) + value
-
-    def finish(values):
-        if not values:
-            return {"examples": 0, "warning": "No valid adjacent targets in this split"}
-        result = values.copy()
-        result["soft_cross_entropy"] = values["weighted_loss"] / values["retained_mass"]
-        result["mean_weighted_loss"] = values["weighted_loss"] / values["examples"]
-        for top_count in (1, 5):
-            result[f"soft_top{top_count}"] = (
-                values[f"soft_top{top_count}_mass"] / values["retained_mass"]
-            )
-            result[f"hard_top{top_count}_accuracy"] = (
-                values[f"hard_top{top_count}_correct"] / values["examples"]
-            )
-        return result
-
-    return {
-        "model": finish(totals),
-        "frequency_baseline": finish(baseline),
-        "diagnostics": diagnostics,
-    }
+            values = metric_totals(log_probabilities(model, features), ids, weights)
+            for key, value in values.items():
+                totals[key] = totals.get(key, 0) + value
+    if not totals:
+        return {
+            "model": {
+                "examples": 0,
+                "warning": "No valid adjacent targets in this split",
+            },
+            "diagnostics": diagnostics,
+        }
+    result = totals.copy()
+    result["soft_cross_entropy"] = totals["weighted_loss"] / totals["retained_mass"]
+    result["mean_weighted_loss"] = totals["weighted_loss"] / totals["examples"]
+    for count in (1, 5):
+        result[f"soft_top{count}"] = (
+            totals[f"soft_top{count}_mass"] / totals["retained_mass"]
+        )
+        result[f"hard_top{count}_accuracy"] = (
+            totals[f"hard_top{count}_correct"] / totals["examples"]
+        )
+    return {"model": result, "diagnostics": diagnostics}
 
 
 def train(
@@ -594,6 +609,7 @@ def train(
     stat = path.stat()
     config = {
         "source": [str(path), stat.st_size, stat.st_mtime_ns],
+        "classifier": classification_identity(pq.read_schema(path)),
         "rows": rows,
         "cutoffs": cutoffs,
         "batch_size": batch_size,
@@ -608,8 +624,6 @@ def train(
             model[key] = model[key].copy()
         workers = model["metadata"]["workers"]
     else:
-        if output.exists():
-            raise FileExistsError("Model exists; use --resume or a new output path")
         model = new_model()
         if str(workers) == "auto":
             workers = choose_workers(path, rows, -np.inf, cutoffs[0], batch_size)
@@ -620,7 +634,6 @@ def train(
     # resume from the last completed epoch
     for epoch in range(model["metadata"]["epoch"], epochs):
         count = 0
-        prior = np.zeros(148, dtype=np.float64)
         diagnostics = {}
         with (
             prepared_batches(
@@ -636,21 +649,17 @@ def train(
                     raise ValueError(
                         "Nonfinite training objective; reduce learning rate"
                     )
-                valid = ids != 255
-                weighted_targets = weights * time_weights[:, None]
-                prior += np.bincount(ids[valid], weights=weighted_targets[valid], minlength=148)
                 count += len(ids)
                 progress.update(len(ids))
         if not count:
             raise ValueError("No valid training transitions")
-        model["prior"] = prior
         model["metadata"]["epoch"] = epoch + 1
         model["metadata"]["training_diagnostics"] = diagnostics
         print(f"Evaluating validation split after epoch {epoch + 1}...")
         model["metadata"]["validation"] = evaluate(
             model, path, rows, cutoffs[0], cutoffs[1], batch_size, workers
         )
-        save_model(model, output)
+        save_model(model, output, backup=not resume and epoch == 0)
     print("Evaluating test split...")
     report = {
         "training": model["metadata"]["training_diagnostics"],
@@ -659,52 +668,21 @@ def train(
     }
 
     # save validation and test results beside the model
-    report_path = output.with_suffix(".metrics.json")
-    temporary = report_path.with_suffix(".json.partial")
-    temporary.write_text(json.dumps(report, indent=2))
-    temporary.replace(report_path)
+    atomic_json(output.with_suffix(".metrics.json"), report)
     print(json.dumps(report, indent=2))
     return model, report
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--events", type=Path, default=EVENTS_PATH)
-    parser.add_argument("--output", type=Path, default=MODEL_PATH)
-    parser.add_argument("--epochs", type=int, default=3)
-    parser.add_argument("--batch-size", type=int, default=1024)
-    parser.add_argument("--learning-rate", type=float, default=0.01)
-    parser.add_argument("--l2", type=float, default=1e-4)
+    parser = argparse.ArgumentParser(
+        description="Train the next-category model on all events"
+    )
     parser.add_argument(
         "--workers", choices=["auto", "0", "1", "2", "3"], default="auto"
     )
-    parser.add_argument("--train-end", help="UTC YYYY-MM-DD, exclusive")
-    parser.add_argument("--validation-end", help="UTC YYYY-MM-DD, exclusive")
     parser.add_argument("--resume", action="store_true")
-    size = parser.add_mutually_exclusive_group(required=True)
-    size.add_argument("--limit", type=int)
-    size.add_argument("--full", action="store_true")
     args = parser.parse_args()
-    if bool(args.train_end) != bool(args.validation_end):
-        parser.error("Provide both cutoff dates")
-    cutoffs = None
-    if args.train_end:
-        cutoffs = [
-            int(np.datetime64(day, "D").astype(np.int64)) * DAY_MS
-            for day in (args.train_end, args.validation_end)
-        ]
-    train(
-        args.events,
-        args.output,
-        args.epochs,
-        args.batch_size,
-        args.learning_rate,
-        args.l2,
-        args.workers,
-        args.limit,
-        cutoffs,
-        args.resume,
-    )
+    train(workers=args.workers, resume=args.resume)
 
 
 if __name__ == "__main__":

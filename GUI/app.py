@@ -1,282 +1,427 @@
-import streamlit as st
+from collections import defaultdict
+from pathlib import Path
+
 import plotly.graph_objects as go
+import streamlit as st
 
-from recommender import (
-    Recommender,
-    load_interactions,
-    load_products,
-)
+from recommender import Recommender
 
 
-st.set_page_config(
-    page_title="Product Relevance",
-    page_icon="🛒",
-    layout="wide",
-)
+#Project paths
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BUILD_FOLDER = PROJECT_ROOT / "build"
 
 
-@st.cache_data
-def load_data():
-    products = load_products()
-    interactions = load_interactions()
+#Statistics Graphs generated from the dataset
+GRAPH_FILES = [
+    ("top_categories.png", "Most Common Categories"),
+    ("category_transitions.png", "Category Transitions"),
+    ("temporal_trend.png", "Activity Over Time"),
+    (
+        "user_activity_distribution.png",
+        "User Activity Distribution",
+    ),
+]
 
-    return products, interactions
+ #Amazon-theme colors and layout
+def set_page_style():
+   
+    st.set_page_config(
+        page_title="Amazon Product Relevance",
+        page_icon="🛒",
+        layout="wide",
+    )
 
+    st.markdown(
+        """
+        <style>
+        .block-container {
+            max-width: 1200px;
+            padding-top: 2rem;
+        }
 
-@st.cache_resource
-def create_recommender(window):
-    products, interactions = load_data()
+        .amazon-header {
+            background-color: #232f3e;
+            color: white;
+            padding: 20px 25px;
+            border-bottom: 5px solid #ff9900;
+            border-radius: 6px;
+            margin-bottom: 20px;
+        }
 
-    return Recommender(
-        products,
-        interactions,
-        window=window,
+        .amazon-header span {
+            color: #ff9900;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
 
 
-def draw_tree(nodes, edges):
+@st.cache_resource
+def load_recommender():
+    #Load the model only once.
+    return Recommender()
+
+
+#Tree 
+def get_tree_positions(nodes):
+    
+    children = defaultdict(list)
+    depths = {}
+
+    for node in nodes:
+        node_id = node["id"]
+        depths[node_id] = node["depth"]
+
+        if node["parent"] is not None:
+            children[node["parent"]].append(node_id)
+
     positions = {}
+    next_row = [0]
 
-    # Give each node a simple x and y position
-    for depth in range(4):
-        level_nodes = [
-            node
-            for node in nodes
-            if node["depth"] == depth
-        ]
+    def place_node(node_id):
+        child_nodes = children[node_id]
 
-        for index, node in enumerate(level_nodes):
-            positions[node["id"]] = (
-                depth,
-                -index,
-            )
+        if child_nodes:
+            child_rows = [
+                place_node(child_id)
+                for child_id in child_nodes
+            ]
 
+            row = sum(child_rows) / len(child_rows)
+        else:
+            row = next_row[0]
+            next_row[0] += 1
+
+        positions[node_id] = (
+            depths[node_id],
+            -row,
+        )
+
+        return row
+
+    place_node("root")
+
+    return positions
+
+
+def create_tree_figure(nodes, edges):
+    positions = get_tree_positions(nodes)
     figure = go.Figure()
 
-    # Draw lines between connected nodes
+    # Draw lines between parent and child categories.
     for edge in edges:
         start = positions[edge["source"]]
         end = positions[edge["target"]]
 
         figure.add_trace(
             go.Scatter(
-                x=[start[0], end[0]],
-                y=[start[1], end[1]],
+                x=[start[0],end[0]],
+                y=[start[1],end[1]],
                 mode="lines",
                 line={
-                    "color": "gray",
-                    "width": 1,
+                    "color": "#b7c0c8",
+                    "width": 2,
                 },
+                hoverinfo="none",
                 showlegend=False,
-                hoverinfo="skip",
             )
         )
 
-    # Draw the product/category nodes
-    for depth in range(4):
-        level_nodes = [
+    # Draw the category circles and labels.
+    depths = sorted(
+        {node["depth"] for node in nodes}
+    )
+
+    for depth in depths:
+        current_nodes =[
             node
             for node in nodes
             if node["depth"] == depth
         ]
 
-        if not level_nodes:
-            continue
+        labels =[]
 
-        labels = []
-
-        for node in level_nodes:
-            if depth == 0:
+        for node in current_nodes:
+            if depth ==0:
                 labels.append(node["label"])
             else:
                 labels.append(
                     f"{node['label']}<br>"
-                    f"{node['relevance']:.1%}"
+                    f"{node['probability']:.1%}"
                 )
 
         figure.add_trace(
             go.Scatter(
                 x=[
                     positions[node["id"]][0]
-                    for node in level_nodes
+                    for node in current_nodes
                 ],
                 y=[
                     positions[node["id"]][1]
-                    for node in level_nodes
+                    for node in current_nodes
                 ],
                 mode="markers+text",
-                text=labels,
+                text=labels ,
                 textposition="top center",
                 marker={
-                    "size": 30 if depth == 0 else 20,
+                    "size": 35 if depth == 0 else 22,
                     "color": (
-                        "#ff9900"
+                        "#232f3e"
                         if depth == 0
-                        else "#007185"
+                        else "#ff9900"
                     ),
                 },
-                showlegend=False,
-                hoverinfo="text",
+                hovertemplate="%{text}<extra></extra>",
+                showlegend=False ,
             )
         )
 
     figure.update_layout(
-        height=500,
+        height=550,
         margin={
-            "l": 20,
-            "r": 20,
+            "l": 10,
+            "r": 10,
             "t": 20,
             "b": 20,
         },
-        xaxis={
-            "visible": False,
-        },
-        yaxis={
-            "visible": False,
-        },
-        plot_bgcolor="white",
-        paper_bgcolor="white",
+        xaxis={"visible": False},
+        yaxis={"visible": False},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
     )
 
     return figure
 
-
-# Sidebar controls
-st.sidebar.header("Settings")
-
-window = st.sidebar.slider(
-    "Look-ahead window",
-    min_value=1,
-    max_value=5,
-    value=2,
-)
-
-top_k = st.sidebar.slider(
-    "Categories per level",
-    min_value=1,
-    max_value=5,
-    value=5,
-)
-
-levels = st.sidebar.slider(
-    "Recommendation levels",
-    min_value=1,
-    max_value=3,
-    value=2,
-)
-
-minimum_users = st.sidebar.number_input(
-    "Minimum supporting customers",
-    min_value=1,
-    value=20,
-)
-
-
-# Load the real Parquet data
-products, interactions = load_data()
-recommender = create_recommender(window)
-
-
-# Page title
-st.title("Amazon Product Relevance")
-st.write(
-    "Explore which categories users interact with "
-    "after viewing another category."
-)
-
-
-# Category search and selection
-selected_category = st.selectbox(
-    "Select a product category",
-    recommender.categories,
-)
-
-
-# Calculate recommendations
-recommendations = recommender.rank_next(
-    selected_category,
-    min_users=minimum_users,
-)
-
-
-if recommendations.empty:
-    st.warning(
-        "No recommendations were found. "
-        "Try lowering the minimum customer value."
+ #display the graphs
+def display_dataset_graphs():
+   
+    st.subheader("Dataset Graphs")
+    st.caption(
+        "These graphs were generated from the project dataset."
     )
-    st.stop()
+
+    for start_index in range(0, len(GRAPH_FILES), 2):
+        left_column, right_column = st.columns(2)
+
+        graph_pair = GRAPH_FILES[
+            start_index:start_index + 2
+        ]
+
+        for column, graph_info in zip(
+            [left_column, right_column],
+            graph_pair,
+        ):
+            file_name, graph_title = graph_info
+            graph_path = BUILD_FOLDER / file_name
+
+            with column:
+                if graph_path.exists():
+                    st.image(
+                        str(graph_path),
+                        caption=graph_title,
+                        use_container_width=True,
+                    )
+                else:
+                    st.warning(
+                        f"Could not find {file_name}."
+                    )
 
 
-# Summary table
-st.subheader(
-    f"Categories observed after {selected_category}"
-)
-
-display_table = recommendations[
-    [
-        "category",
-        "users",
-        "user_share",
-        "relevance",
-    ]
-].copy()
-
-display_table = display_table.rename(
-    columns={
-        "category": "Next Category",
-        "users": "Customers",
-        "user_share": "Customer Share",
-        "relevance": "Probability",
-    }
-)
-
-display_table["Customer Share"] = (
-    display_table["Customer Share"] * 100
-).round(2)
-
-display_table["Probability"] = (
-    display_table["Probability"] * 100
-).round(2)
-
-st.dataframe(
-    display_table.head(top_k),
-    use_container_width=True,
-    hide_index=True,
-)
-
-
-# Probability tree
-st.subheader("Recommendation Tree")
-
-nodes, edges = recommender.build_tree(
+def display_overall_view(
+    recommender,
     selected_category,
-    levels=levels,
-    top_k=top_k,
-    min_users=minimum_users,
-)
+    top_k,
+):
+    #grt the recommended next categories.
+    recommendations = recommender.get_recommendations(
+        category=selected_category,
+        top_k=top_k,
+    )
 
-st.plotly_chart(
-    draw_tree(nodes, edges),
-    use_container_width=True,
-)
+    st.subheader(
+        f"Suggested next categories after: "
+        f"{selected_category}"
+    )
+
+    if recommendations.empty:
+        st.warning(
+            "Sorry, No recommendations were generated."
+        )
+    else:
+        st.write("Top suggested categories:")
+
+        # Display the ranked recommendations with probabilities.
+        for rank, row in enumerate(
+            recommendations.itertuples(),
+            start=1,
+        ):
+            st.write(
+                f"{rank}. **{row.category}** — "
+                f"{row.probability:.2%} probability"
+            )
+
+        st.subheader("Recommendation Probabilities")
+
+        # Create a bar chart using the model probabilities.
+        chart_data = recommendations.set_index(
+            "category"
+        )["probability"]
+
+        st.bar_chart(chart_data)
+
+        # Display the recommendations in a table.
+        display_table = recommendations.copy()
+
+        display_table.insert(
+            0,
+            "Rank",
+            range(1, len(display_table) + 1),
+        )
+
+        display_table["probability"] = (
+            display_table["probability"]
+            .map(lambda value: f"{value:.2%}")
+        )
+
+        st.dataframe(
+            display_table,
+            hide_index=True,
+            use_container_width=True,
+        )
+
+    st.divider()
+
+    #display the generated  graphs
+    display_dataset_graphs()
 
 
-# Dataset summary
-st.subheader("Dataset Summary")
+def display_probability_tree(
+    recommender,
+    selected_category,
+    levels,
+    top_k,
+):
+    st.subheader("Recommendation Probability Tree")
 
-col1, col2, col3 = st.columns(3)
+    nodes, edges = recommender.build_tree(
+        category=selected_category,
+        levels=levels,
+        top_k=top_k,
+    )
 
-col1.metric(
-    "Categories",
-    len(recommender.categories),
-)
+    tree_figure = create_tree_figure(
+        nodes,
+        edges,
+    )
 
-col2.metric(
-    "Customers",
-    interactions["user_id"].nunique(),
-)
+    st.plotly_chart(
+        tree_figure,
+        use_container_width=True,
+    )
 
-col3.metric(
-    "Interactions",
-    len(interactions),
-)
+
+def display_model_information(recommender):
+    st.subheader("Model Information")
+
+    st.write(
+        "The GUI uses the saved next-category classifier."
+    )
+
+    st.code(
+        "data/models/next_category_sequence.npz"
+    )
+
+    st.write(
+        f"Number of categories: "
+        f"{len(recommender.categories)}"
+    )
+
+    st.caption(
+        "No external AI API is called while the GUI is running."
+    )
+
+
+def main():
+    set_page_style()
+
+    recommender = load_recommender()
+
+    # Header
+    st.markdown(
+        """
+        <div class="amazon-header">
+            <h1>Amazon <span>Product Relevance</span></h1>
+            <p>
+                Explore which categories customers may
+                interact with next.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Sidebar controls
+    with st.sidebar:
+        st.header("Settings")
+
+        top_k = st.slider(
+            "Recommendations per level",
+            min_value=1,
+            max_value=5,
+            value=5,
+        )
+
+        levels = st.slider(
+            "Tree levels",
+            min_value=1,
+            max_value=3,
+            value=2,
+        )
+
+    # Select a category from the model taxonomy.
+    default_category = "Electronics / Computers"
+
+    if default_category in recommender.categories:
+        default_index = recommender.categories.index(
+            default_category
+        )
+    else:
+        default_index = 0
+
+    selected_category = st.selectbox(
+        "Search or select a category",
+        recommender.categories,
+        index=default_index,
+    )
+
+    overall_tab, tree_tab, model_tab = st.tabs(
+        [
+            "Overall View",
+            "Probability Tree",
+            "Model Information",
+        ]
+    )
+
+    with overall_tab:
+        display_overall_view(
+            recommender,
+            selected_category,
+            top_k,
+        )
+
+    with tree_tab:
+        display_probability_tree(
+            recommender,
+            selected_category,
+            levels,
+            top_k,
+        )
+
+    with model_tab:
+        display_model_information(recommender)
+
+
+if __name__ == "__main__":
+    main()
