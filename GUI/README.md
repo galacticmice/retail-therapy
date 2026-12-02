@@ -5,7 +5,19 @@ Pick one or several categories, then see a ranked list ("Customers also explore"
 
     pip install -r requirements.txt
     python generate_sample_data.py   # only needed to (re)create sample data
-    streamlit run app.py
+    python app.py
+
+From the repository root, use `.venv/bin/python GUI/app.py`. Direct execution
+starts Streamlit on port 8501, prints the URL, and asks your default browser to
+open it. Keep the terminal running and press Ctrl+C to stop the server.
+The project header appears while the recommendation model loads. If loading
+fails, the page shows an error and the terminal contains the full traceback.
+
+If the browser does not open automatically, visit http://localhost:8501
+or run `open http://localhost:8501` on macOS in another terminal.
+If port 8501 is already occupied, stop the existing server before retrying.
+
+You can also continue to use `streamlit run app.py` from the `GUI` directory.
 
 ## Data format (data/)
 **products.json**: `[{"asin": "B0001", "title": "...", "category": "...", "price": 99}]`

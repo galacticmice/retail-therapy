@@ -1,10 +1,27 @@
+import logging
+import os
+import sys
 from collections import defaultdict
 from pathlib import Path
 
-import plotly.graph_objects as go
 import streamlit as st
+from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from recommender import Recommender
+
+if __name__ == "__main__" and get_script_run_ctx(suppress_warning=True) is None:
+    print("Opening GUI at http://localhost:8501", flush=True)
+    os.execv(
+        sys.executable,
+        [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            str(Path(__file__).resolve()),
+            "--server.headless=false",
+            "--server.port=8501",
+        ],
+    )
 
 
 #Project paths
@@ -63,9 +80,11 @@ def set_page_style():
     )
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def load_recommender():
     #Load the model only once.
+    from recommender import Recommender
+
     return Recommender()
 
 
@@ -112,6 +131,8 @@ def get_tree_positions(nodes):
 
 
 def create_tree_figure(nodes, edges):
+    import plotly.graph_objects as go
+
     positions = get_tree_positions(nodes)
     figure = go.Figure()
 
@@ -236,6 +257,8 @@ def display_dataset_graphs():
 
 
 def display_overall_view(recommender, category_history, top_k):
+    import plotly.graph_objects as go
+
     if isinstance(category_history, str):
         category_history = [category_history]
 
@@ -334,8 +357,6 @@ def display_model_information(recommender):
 def main():
     set_page_style()
 
-    recommender = load_recommender()
-
     st.markdown(
         """
         <div class="amazon-header">
@@ -350,6 +371,17 @@ def main():
         unsafe_allow_html=True,
     )
 
+    try:
+        with st.spinner("Loading recommendation model…"):
+            recommender = load_recommender()
+    except Exception:
+        logging.getLogger(__name__).exception("Failed to load the recommendation model")
+        st.error(
+            "Could not load the recommendation model. Check that the GUI dependencies "
+            "are installed and data/models/next_category_sequence.npz is available. "
+            "See the terminal for full error details."
+        )
+        st.stop()
 
     st.subheader("Enter the ordered category history")
     st.caption(
