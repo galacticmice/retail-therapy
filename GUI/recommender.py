@@ -36,7 +36,7 @@ class Recommender:
 
     def __init__(self):
         
-        # Load the category names and their numeric IDs.
+        #Load the category names and their numeric IDs
         self.taxonomy = load_taxonomy()
 
         self.id_to_category ={
@@ -44,54 +44,65 @@ class Recommender:
             for category, category_id in self.taxonomy.items()
         }
 
-        # Load the trained model once when the app starts.
+        #Load the trained model once when the app starts.
         self.model = load_model(MODEL_FILE)
 
-        # These categories are used by the GUI dropdown.
+        #categories used by the GUI dropdown.
         self.categories = list(self.taxonomy.keys())
 
-    def predict_category(self, category):
-        """Return model probabilities for the next category."""
-
-        if category not in self.taxonomy:
-            raise ValueError(
-                f"Category not found in taxonomy: {category}"
-            )
-
-        category_id = self.taxonomy[category]
-
-        # The model expects three category slots for each event.
-        # 255 represents an empty slot.
-        category_ids = np.array(
-            [[category_id, 255,255]],
-            dtype=np.uint8
+    def _predict_history(self, history):
+        #create one model event for each category that are in user's history
+        category_ids = np.full(
+            (len(history), 3),
+            255,
+            dtype=np.uint8,
         )
 
-        category_weights = np.array(
-            [[1.0, 0.0, 0.0]],
-            dtype=np.float32
+        category_weights = np.zeros(
+            (len(history), 3),
+            dtype=np.float32,
         )
+
+        for row_number, category in enumerate(history):
+            category_ids[row_number, 0] = self.taxonomy[category]
+            category_weights[row_number, 0] = 1.0
 
         return predict_next(
             self.model,
             category_ids,
-            category_weights
+            category_weights,
         )
+
 
     def get_recommendations(
         self,
-        category,
+        history,
         top_k=5,
-        exclude=None
+        exclude=None,
     ):
-        """Return the highest-probability next categories."""
+        """Return recommendations based on the full ordered history."""
 
-        probabilities = self.predict_category(category)
+        if isinstance(history, str):
+            history = [history]
 
-        excluded_categories = set(exclude or [])
-        excluded_categories.add(category)
+        history = list(history)
 
-        recommendation_rows =[]
+        if not history:
+            return pd.DataFrame(
+                columns=[
+                    "category",
+                    "probability",
+                    "relevance",
+                ]
+            )
+
+        # Predict once using the complete history.
+        probabilities = self._predict_history(history)
+
+        excluded_categories = set(history)
+        excluded_categories.update(exclude or [])
+
+        recommendation_rows = []
 
         for category_id, probability in enumerate(probabilities):
             predicted_category = self.id_to_category[category_id]
@@ -101,92 +112,118 @@ class Recommender:
 
             recommendation_rows.append({
                 "category": predicted_category,
-                "probability": float(probability)
+                "probability": float(probability),
             })
 
-        recommendations = pd.DataFrame(recommendation_rows)
+        recommendations = pd.DataFrame(
+            recommendation_rows,
+            columns=["category", "probability"],
+        )
 
         if recommendations.empty:
             return recommendations
 
-        recommendations = recommendations.sort_values(
-            by="probability",
-            ascending=False
-        ).head(top_k)
+        recommendations = (
+            recommendations
+            .sort_values(
+                by="probability",
+                ascending=False,
+            )
+            .head(top_k)
+            .reset_index(drop=True)
+        )
 
-        recommendations = recommendations.reset_index(drop=True)
-
-        # Normalize the displayed results so their probabilities
-        # add up to 100 percent.
+        #Normalize only the displayed recommendations.
         probability_total = recommendations["probability"].sum()
 
         if probability_total > 0:
-            recommendations["probability"] = (
-                recommendations["probability"]
-                / probability_total
-            )
+            recommendations["probability"] = (recommendations["probability"]/ probability_total)
+
+        recommendations["relevance"] = (
+            recommendations["probability"]
+        )
 
         return recommendations
 
-    def build_tree(self, category, levels=2, top_k=5):
-        """Build the data used to draw the recommendation tree."""
+
+
+    def build_tree(self, history, levels=1, top_k=5):
+        """Build a recommendation tree using the complete history."""
+
+        if isinstance(history, str):
+            history = [history]
+
+        history = list(history)
 
         root_node = {
             "id": "root",
-            "label": category,
+            "label": " → ".join(history),
+            "history": history,
             "depth": 0,
             "parent": None,
             "probability": 1.0,
-            "path_probability": 1.0
+            "relevance": 1.0,
+            "path_probability": 1.0,
         }
 
         nodes = [root_node]
         edges = []
 
         def expand_node(parent_node, previous_categories):
-            if parent_node["depth"] >= levels:
+            if parent_node["depth"] >=levels:
                 return
 
             recommendations = self.get_recommendations(
-                category=parent_node["label"],
+                history=parent_node["history"],
                 top_k=top_k,
-                exclude=previous_categories
+                exclude=previous_categories,
             )
 
             for recommendation in recommendations.itertuples():
+                next_history = (
+                    parent_node["history"]
+                    + [recommendation.category]
+                )
+
                 child_node = {
                     "id": (
                         f"{parent_node['id']}"
                         f">{recommendation.category}"
                     ),
                     "label": recommendation.category,
+                    "history": next_history,
                     "depth": parent_node["depth"] + 1,
                     "parent": parent_node["id"],
                     "probability": float(
                         recommendation.probability
                     ),
+                    "relevance": float(
+                        recommendation.relevance
+                    ),
                     "path_probability": (
                         parent_node["path_probability"]
                         * float(recommendation.probability)
-                    )
+                    ),
                 }
 
-                nodes.append(child_node)
+                nodes.append(child_node )
 
                 edges.append({
                     "source": parent_node["id"],
-                    "target": child_node["id"]
+                    "target": child_node["id"],
                 })
 
                 expand_node(
                     child_node,
                     previous_categories
-                    | {recommendation.category}
+                    | {recommendation.category},
                 )
 
-        expand_node(
-            root_node,
-            {category}
-        )
+            expand_node(
+                root_node,
+                set(history),
+            )
 
-        return nodes, edges
+        return nodes,edges
+
+

@@ -208,6 +208,7 @@ def display_dataset_graphs():
     )
 
     for start_index in range(0, len(GRAPH_FILES), 2):
+     
         left_column, right_column = st.columns(2)
 
         graph_pair = GRAPH_FILES[
@@ -234,21 +235,24 @@ def display_dataset_graphs():
                     )
 
 
-def display_overall_view(
-    recommender,
-    selected_category,
-    top_k,
-):
-    #grt the recommended next categories.
-    recommendations = recommender.get_recommendations(
-        category=selected_category,
-        top_k=top_k,
-    )
+def display_overall_view(recommender, category_history, top_k):
+    if isinstance(category_history, str):
+        category_history = [category_history]
+
+    history_label = " → ".join(category_history)
 
     st.subheader(
-        f"Suggested next categories after: "
-        f"{selected_category}"
+        f"Recommendations after: {history_label}"
     )
+
+    #grt the recommended next categories.
+    recommendations = recommender.get_recommendations(
+        history= category_history ,
+        top_k= 5,
+    )
+
+
+    
 
     if recommendations.empty:
         st.warning(
@@ -269,7 +273,7 @@ def display_overall_view(
 
         st.subheader("Recommendation Probabilities")
 
-        # Create a bar chart using the model probabilities.
+        #create a bar chart using the model probabilities.
         chart_data = recommendations.set_index(
             "category"
         )["probability"]
@@ -304,22 +308,19 @@ def display_overall_view(
 
 def display_probability_tree(
     recommender,
-    selected_category,
-    levels,
+    category_history ,
+    levels ,
     top_k,
 ):
     st.subheader("Recommendation Probability Tree")
 
     nodes, edges = recommender.build_tree(
-        category=selected_category,
-        levels=levels,
-        top_k=top_k,
+        history = category_history,
+        levels =1,
+        top_k =5 ,
     )
 
-    tree_figure = create_tree_figure(
-        nodes,
-        edges,
-    )
+    tree_figure = create_tree_figure(nodes,edges)
 
     st.plotly_chart(
         tree_figure,
@@ -353,37 +354,55 @@ def main():
 
     recommender = load_recommender()
 
-    # Header
     st.markdown(
         """
         <div class="amazon-header">
-            <h1>Amazon <span>Product Relevance</span></h1>
+            <h1>
+                Amazon <span>Product Relevance</span>
+            </h1>
             <p>
-                Explore which categories customers may
-                interact with next.
+                Explore which product categories customers may interact with next.
             </p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-   
 
-    # Select a category from the model taxonomy.
-    default_category = "Electronics / Computers"
-
-    if default_category in recommender.categories:
-        default_index = recommender.categories.index(
-            default_category
-        )
-    else:
-        default_index = 0
-
-    selected_category = st.selectbox(
-        "Search or select a category",
-        recommender.categories,
-        index=default_index,
+    st.subheader("Enter the ordered category history")
+    st.caption(
+        "Add categories in the order the customer interacted with them."
     )
+
+    if "history_length" not in st.session_state:
+        st.session_state.history_length = 1
+
+    add_column, remove_column = st.columns(2)
+
+    with add_column:
+        if st.button("＋ Add category"):
+            st.session_state.history_length += 1
+            st.rerun()
+
+    with remove_column:
+        if st.button("− Remove last category"):
+            if st.session_state.history_length > 1:
+                st.session_state.history_length -= 1
+                st.rerun()
+
+  
+    category_history = []
+
+    for position in range(
+        st.session_state.history_length
+    ):
+        category = st.selectbox(
+            f"Category {position + 1}",
+            recommender.categories ,
+            key=f"history_category_{position}",
+        )
+
+        category_history.append(category)
 
     overall_tab, tree_tab, model_tab = st.tabs(
         [
@@ -396,15 +415,15 @@ def main():
     with overall_tab:
         display_overall_view(
             recommender,
-            selected_category,
+            category_history,
             TOP_K,
         )
 
     with tree_tab:
         display_probability_tree(
             recommender,
-            selected_category,
-            TREE_LEVELS,
+            category_history,
+            1,
             TOP_K,
         )
 
@@ -414,3 +433,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+

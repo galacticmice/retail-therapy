@@ -1,0 +1,242 @@
+[
+  {
+    "asin": "B0001",
+    "title": "Dell XPS 13 Laptop",
+    "category": "Laptop",
+    "price": 999
+  },
+  {
+    "asin": "B0002",
+    "title": "Apple MacBook Air M2",
+    "category": "Laptop",
+    "price": 1099
+  },
+  {
+    "asin": "B0003",
+    "title": "Lenovo ThinkPad E14",
+    "category": "Laptop",
+    "price": 749
+  },
+  {
+    "asin": "B0004",
+    "title": "HP Pavilion 15 Laptop",
+    "category": "Laptop",
+    "price": 619
+  },
+  {
+    "asin": "B0005",
+    "title": "Logitech MX Master 3S",
+    "category": "Mouse",
+    "price": 99
+  },
+  {
+    "asin": "B0006",
+    "title": "Logitech M185 Wireless Mouse",
+    "category": "Mouse",
+    "price": 15
+  },
+  {
+    "asin": "B0007",
+    "title": "Razer DeathAdder V3",
+    "category": "Mouse",
+    "price": 69
+  },
+  {
+    "asin": "B0008",
+    "title": "Anker Vertical Ergonomic Mouse",
+    "category": "Mouse",
+    "price": 20
+  },
+  {
+    "asin": "B0009",
+    "title": "Keychron K2 Mechanical Keyboard",
+    "category": "Keyboard",
+    "price": 89
+  },
+  {
+    "asin": "B0010",
+    "title": "Logitech K380 Bluetooth Keyboard",
+    "category": "Keyboard",
+    "price": 40
+  },
+  {
+    "asin": "B0011",
+    "title": "Apple Magic Keyboard",
+    "category": "Keyboard",
+    "price": 99
+  },
+  {
+    "asin": "B0012",
+    "title": "Redragon K552 Keyboard",
+    "category": "Keyboard",
+    "price": 36
+  },
+  {
+    "asin": "B0013",
+    "title": "Dell UltraSharp 27 Monitor",
+    "category": "Monitor",
+    "price": 429
+  },
+  {
+    "asin": "B0014",
+    "title": "LG 27 4K UHD Monitor",
+    "category": "Monitor",
+    "price": 299
+  },
+  {
+    "asin": "B0015",
+    "title": "Samsung 24 FHD Monitor",
+    "category": "Monitor",
+    "price": 139
+  },
+  {
+    "asin": "B0016",
+    "title": "ASUS ProArt 32 Monitor",
+    "category": "Monitor",
+    "price": 549
+  },
+  {
+    "asin": "B0017",
+    "title": "Sony WH-1000XM5",
+    "category": "Headphones",
+    "price": 349
+  },
+  {
+    "asin": "B0018",
+    "title": "Bose QuietComfort 45",
+    "category": "Headphones",
+    "price": 279
+  },
+  {
+    "asin": "B0019",
+    "title": "Anker Soundcore Q30",
+    "category": "Headphones",
+    "price": 79
+  },
+  {
+    "asin": "B0020",
+    "title": "JBL Tune 510BT",
+    "category": "Headphones",
+    "price": 39
+  },
+  {
+    "asin": "B0021",
+    "title": "Logitech C920 HD Webcam",
+    "category": "Webcam",
+    "price": 69
+  },
+  {
+    "asin": "B0022",
+    "title": "Logitech Brio 4K Webcam",
+    "category": "Webcam",
+    "price": 169
+  },
+  {
+    "asin": "B0023",
+    "title": "Razer Kiyo Webcam",
+    "category": "Webcam",
+    "price": 79
+  },
+  {
+    "asin": "B0024",
+    "title": "Anker PowerConf C200",
+    "category": "Webcam",
+    "price": 49
+  },
+  {
+    "asin": "B0025",
+    "title": "Anker 7-in-1 USB-C Hub",
+    "category": "USB-C Hub",
+    "price": 36
+  },
+  {
+    "asin": "B0026",
+    "title": "Satechi Multiport Adapter",
+    "category": "USB-C Hub",
+    "price": 79
+  },
+  {
+    "asin": "B0027",
+    "title": "UGREEN 5-in-1 Hub",
+    "category": "USB-C Hub",
+    "price": 25
+  },
+  {
+    "asin": "B0028",
+    "title": "Dell Thunderbolt Dock",
+    "category": "USB-C Hub",
+    "price": 229
+  },
+  {
+    "asin": "B0029",
+    "title": "Rain Design mStand",
+    "category": "Laptop Stand",
+    "price": 45
+  },
+  {
+    "asin": "B0030",
+    "title": "Nulaxy Adjustable Stand",
+    "category": "Laptop Stand",
+    "price": 26
+  },
+  {
+    "asin": "B0031",
+    "title": "Roost Portable Stand",
+    "category": "Laptop Stand",
+    "price": 75
+  },
+  {
+    "asin": "B0032",
+    "title": "Twelve South Curve",
+    "category": "Laptop Stand",
+    "price": 55
+  },
+  {
+    "asin": "B0033",
+    "title": "Samsung T7 Portable SSD",
+    "category": "External SSD",
+    "price": 89
+  },
+  {
+    "asin": "B0034",
+    "title": "SanDisk Extreme Portable SSD",
+    "category": "External SSD",
+    "price": 99
+  },
+  {
+    "asin": "B0035",
+    "title": "Crucial X6 SSD",
+    "category": "External SSD",
+    "price": 79
+  },
+  {
+    "asin": "B0036",
+    "title": "WD My Passport SSD",
+    "category": "External SSD",
+    "price": 109
+  },
+  {
+    "asin": "B0037",
+    "title": "Peak Design Everyday Backpack",
+    "category": "Backpack",
+    "price": 279
+  },
+  {
+    "asin": "B0038",
+    "title": "Matein Travel Laptop Backpack",
+    "category": "Backpack",
+    "price": 36
+  },
+  {
+    "asin": "B0039",
+    "title": "Samsonite Classic Backpack",
+    "category": "Backpack",
+    "price": 59
+  },
+  {
+    "asin": "B0040",
+    "title": "Targus Business Backpack",
+    "category": "Backpack",
+    "price": 45
+  }
+]
