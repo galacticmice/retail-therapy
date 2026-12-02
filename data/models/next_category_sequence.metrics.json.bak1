@@ -1,0 +1,81 @@
+{
+  "training": {
+    "first_events": 3777840,
+    "zero_mass_targets": 8524563,
+    "examples": 48205809
+  },
+  "validation": {
+    "model": {
+      "examples": 6994075,
+      "retained_mass": 4802352.297935486,
+      "weighted_loss": 21890993.97600384,
+      "soft_top1_mass": 352940.0118494034,
+      "hard_top1_correct": 474418,
+      "soft_top5_mass": 987229.9398269653,
+      "hard_top5_correct": 1286507,
+      "soft_cross_entropy": 4.558389851035023,
+      "mean_weighted_loss": 3.129934119380167,
+      "soft_top1": 0.07349315292864521,
+      "hard_top1_accuracy": 0.06783141444722855,
+      "soft_top5": 0.20557216101187994,
+      "hard_top5_accuracy": 0.18394240839567777
+    },
+    "frequency_baseline": {
+      "examples": 6994075,
+      "retained_mass": 4802352.297935486,
+      "weighted_loss": 23099667.043896902,
+      "soft_top1_mass": 178615.4664207399,
+      "hard_top1_correct": 220254,
+      "soft_top5_mass": 516415.1754369736,
+      "hard_top5_correct": 620203,
+      "soft_cross_entropy": 4.810073399618634,
+      "mean_weighted_loss": 3.302747975092761,
+      "soft_top1": 0.03719332846478715,
+      "hard_top1_accuracy": 0.03149151245875974,
+      "soft_top5": 0.1075337966477342,
+      "hard_top5_accuracy": 0.0886754860363951
+    },
+    "diagnostics": {
+      "first_events": 89077,
+      "zero_mass_targets": 456308,
+      "examples": 6994075
+    }
+  },
+  "test": {
+    "model": {
+      "examples": 7164692,
+      "retained_mass": 4889992.7730407715,
+      "weighted_loss": 22351979.932386365,
+      "soft_top1_mass": 346141.2475986481,
+      "hard_top1_correct": 471533,
+      "soft_top5_mass": 988434.5273513794,
+      "hard_top5_correct": 1298514,
+      "soft_cross_entropy": 4.570963796841587,
+      "mean_weighted_loss": 3.119740518139002,
+      "soft_top1": 0.0707856358207673,
+      "hard_top1_accuracy": 0.06581343622307839,
+      "soft_top5": 0.20213414890933176,
+      "hard_top5_accuracy": 0.18123793737400018
+    },
+    "frequency_baseline": {
+      "examples": 7164692,
+      "retained_mass": 4889992.7730407715,
+      "weighted_loss": 23648419.99188541,
+      "soft_top1_mass": 151860.7834686041,
+      "hard_top1_correct": 189371,
+      "soft_top5_mass": 465096.34264183044,
+      "hard_top5_correct": 565465,
+      "soft_cross_entropy": 4.8360848552297515,
+      "mean_weighted_loss": 3.300688988708155,
+      "soft_top1": 0.031055420839440556,
+      "hard_top1_accuracy": 0.02643114316707543,
+      "soft_top5": 0.09511186707799918,
+      "hard_top5_accuracy": 0.07892383929413853
+    },
+    "diagnostics": {
+      "first_events": 65995,
+      "zero_mass_targets": 325463,
+      "examples": 7164692
+    }
+  }
+}
