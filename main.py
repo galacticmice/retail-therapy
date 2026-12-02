@@ -10,7 +10,11 @@ SCRIPTS_PATH = ROOT / "src/retail-therapy"
 
 def launch_script(filename, flags=()):
     """run a stage with the current Python environment"""
-    command = [sys.executable, str(SCRIPTS_PATH / filename), *flags]
+    if filename == "GUI/app.py":
+        command = [sys.executable, "-m", "streamlit", "run", str(ROOT / filename),
+                   "--server.address", "127.0.0.1", *flags]
+    else:
+        command = [sys.executable, str(SCRIPTS_PATH / filename), *flags]
     print()
     print(shlex.join(command), flush=True)
     try:
@@ -29,7 +33,7 @@ def launch_script(filename, flags=()):
             interrupted = True
             print("\nWaiting for stage to finish stopping...", flush=True)
     # leave the launcher after stopping the simulator, skip help-only calls
-    if interrupted and filename == "purchase_simulator.py":
+    if interrupted and filename in ("purchase_simulator.py", "GUI/app.py"):
         if "--help" not in flags and "-h" not in flags:
             raise KeyboardInterrupt
     if result != 0:
@@ -103,11 +107,11 @@ def main():
                     if launch_script("dataset.py") != 0:
                         input("\033[3mPress Enter to continue...\033[0m")
                 case "2":
-                    launch_options("categorical_ml.py", ["--full"])
+                    launch_options("categorical_ml.py", [])
                 case "3":
-                    launch_options("next_category.py", ["--full", "--epochs", "3"])
+                    launch_options("next_category.py", [])
                 case "4":
-                    launch_options("purchase_simulator.py", [])
+                    launch_options("GUI/app.py", [])
                 case "x":
                     return
                 case _:
