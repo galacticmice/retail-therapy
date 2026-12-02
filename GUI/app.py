@@ -14,14 +14,14 @@ BUILD_FOLDER = PROJECT_ROOT / "build"
 
 #Statistics Graphs generated from the dataset
 GRAPH_FILES = [
-    ("top_categories.png", "Most Common Categories"),
-    ("category_transitions.png", "Category Transitions"),
+    ("top_categories.png", "Most Common Categories (Excl. Unknown)"),
+    ("category_transitions.png", "Category Transition Probabilities"),
+    ("category_transition_lift.png", "Category Transition Lift (True Affinity)"),
+    ("repeat_vs_switch.png", "Repeat vs. Switch Behavior"),
     ("temporal_trend.png", "Activity Over Time"),
-    (
-        "user_activity_distribution.png",
-        "User Activity Distribution",
-    ),
+    ("user_activity_distribution.png", "User Activity Distribution"),
 ]
+
 
 # Fixed interface settings
 TOP_K = 5
@@ -240,68 +240,50 @@ def display_overall_view(recommender, category_history, top_k):
         category_history = [category_history]
 
     history_label = " → ".join(category_history)
+    st.subheader(f"Recommendations after: {history_label}")
 
-    st.subheader(
-        f"Recommendations after: {history_label}"
-    )
-
-    #grt the recommended next categories.
     recommendations = recommender.get_recommendations(
-        history= category_history ,
-        top_k= 5,
+        history=category_history,
+        top_k=top_k,
     )
-
-
-    
 
     if recommendations.empty:
-        st.warning(
-            "Sorry, No recommendations were generated."
-        )
+        st.warning("Sorry, no recommendations were generated.")
     else:
         st.write("Top suggested categories:")
-
-        # Display the ranked recommendations with probabilities.
-        for rank, row in enumerate(
-            recommendations.itertuples(),
-            start=1,
-        ):
-            st.write(
-                f"{rank}. **{row.category}** — "
-                f"{row.probability:.2%} probability"
-            )
+        for rank, row in enumerate(recommendations.itertuples(), start=1):
+            st.write(f"{rank}. **{row.category}** — {row.probability:.2%} probability")
 
         st.subheader("Recommendation Probabilities")
 
-        #create a bar chart using the model probabilities.
-        chart_data = recommendations.set_index(
-            "category"
-        )["probability"]
+        # Sorted horizontal Plotly bar chart (prevents alphabetical sorting & label truncation)
+        plot_df = recommendations.iloc[::-1].copy()
+        fig = go.Figure(
+            go.Bar(
+                x=plot_df["probability"] * 100,
+                y=plot_df["category"],
+                orientation="h",
+                marker_color="#ff9900",
+                text=[f"{p:.1%}" for p in plot_df["probability"]],
+                textposition="outside",
+            )
+        )
+        fig.update_layout(
+            height=300,
+            margin={"l": 10, "r": 50, "t": 10, "b": 20},
+            xaxis={"title": "Normalized Probability (%)", "range": [0, max(plot_df["probability"]) * 120]},
+            yaxis={"title": ""},
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+        )
+        st.plotly_chart(fig, use_container_width=True)
 
-        st.bar_chart(chart_data)
-
-        # Display the recommendations in a table.
         display_table = recommendations.copy()
-
-        display_table.insert(
-            0,
-            "Rank",
-            range(1, len(display_table) + 1),
-        )
-
-        display_table["probability"] = (
-            display_table["probability"]
-            .map(lambda value: f"{value:.2%}")
-        )
-
-        st.dataframe(
-            display_table,
-            hide_index=True,
-            use_container_width=True,
-        )
+        display_table.insert(0, "Rank", range(1, len(display_table) + 1))
+        display_table["probability"] = display_table["probability"].map(lambda value: f"{value:.2%}")
+        st.dataframe(display_table, hide_index=True, use_container_width=True)
 
     st.divider()
-
     #display the generated  graphs
     display_dataset_graphs()
 
