@@ -219,10 +219,10 @@ class Recommender:
                     | {recommendation.category},
                 )
 
-            expand_node(
-                root_node,
-                set(history),
-            )
+        expand_node(
+            root_node,
+            set(history),
+        )
 
         return nodes,edges
 
